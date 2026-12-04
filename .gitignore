@@ -1,0 +1,64 @@
+# --- game material: never in the repository --------------------------------
+_Game/
+game/
+*.EXE
+*.exe
+*.DLL
+*.dll
+*.mp3
+*.MAD
+*.BG
+*.MDL
+*.TEX
+*.BIN
+*.BMP
+*.ICO
+*.ico
+*.WAV
+*.wav
+*.GST
+SRALLY_0
+RALLY.INI
+RALLY_PORT.INI
+
+# --- derived from the game binary ------------------------------------------
+# Lifted C is a derivative of the game's code: generated on the user's machine.
+src/recomp/gen/
+src/recomp/gen.new/
+# Ghidra projects, decompiled C, reference clones, extracted archives
+analysis/
+work/
+
+# --- build output -----------------------------------------------------------
+build/
+build-*/
+build_*/
+vita/build/
+vita/vpk/
+xbox360/build/
+xbox360/deploy/
+*.xex
+*.vpk
+*.obj
+*.pdb
+*.ilk
+
+# --- misc -------------------------------------------------------------------
+__pycache__/
+*.pyc
+rally_log.txt
+prompt.txt
+memsnap_*.bin
+shot_*.bmp
+# local test logs and crash dumps, the release folder
+vita/_Vita_tsts/
+vita/x360_tests/
+xbox360/Release/
+_out/
+
+# --- the data converter: made from the game files / build output -------------
+tools/converter/RallyConv/patch.bin
+tools/converter/RallyConv/app.ico
+tools/converter/RallyConv/bin/
+tools/converter/RallyConv/obj/
+tools/converter/publish/

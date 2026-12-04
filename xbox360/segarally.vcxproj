@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sega Rally Championship for the Xbox 360 - the application (default.xex).
+  Run `python xbox360/build.py xex`: it first builds build\segarally.lib (the lifted game and the
+  runtime, compiled through tools/leswap.py), then this project compiles the
+  native platform files and links everything with the RXDK-360 clang toolchain (see README.md).
+-->
+<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Release|Xbox 360">
+      <Configuration>Release</Configuration>
+      <Platform>Xbox 360</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{5B2E8F31-7C4D-4A60-8E12-A3F9C0D7E202}</ProjectGuid>
+    <Keyword>Xbox360Proj</Keyword>
+    <RootNamespace>segarally</RootNamespace>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <PlatformToolset>clang</PlatformToolset>
+    <RxdkClangXdkHeaders>true</RxdkClangXdkHeaders>
+    <RxdkClangCppStd>c++17</RxdkClangCppStd>
+    <RxdkClangDebug>true</RxdkClangDebug>
+    <RxdkClangOpt>-O2</RxdkClangOpt>
+    <CharacterSet>MultiByte</CharacterSet>
+    <DeploymentType>Xenia</DeploymentType>
+    <RxdkXeniaPath>E:\_S3AIR_X360\xenia_canary_windows\xenia_canary.exe</RxdkXeniaPath>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup>
+    <OutDir>$(MSBuildProjectDirectory)\deploy\</OutDir>
+    <IntDir>$(MSBuildProjectDirectory)\build\msbuild\</IntDir>
+    <ImageXexOutput>$(OutDir)default.xex</ImageXexOutput>
+    <!-- the lifted game + runtime, built by build.py -->
+    <RxdkClangLibs>$(MSBuildProjectDirectory)\build\segarally.lib</RxdkClangLibs>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <PreprocessorDefinitions>_XBOX;NDEBUG;__XBOX360__;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(MSBuildProjectDirectory);$(MSBuildProjectDirectory)\include;$(MSBuildProjectDirectory)\..\src\runtime;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalDependencies>xapilib.lib;d3d9.lib;xaudio2.lib;xmcore.lib;xboxkrnl.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <ImageXex>
+      <ImageXexOutput>$(OutDir)default.xex</ImageXexOutput>
+    </ImageXex>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="plat_x360.cpp" />
+    <ClCompile Include="gl_d3d9.cpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
