@@ -47,8 +47,14 @@ int  plat_pump(void);
 int  plat_has_focus(void);
 /* key events since the last call, as Windows virtual-key codes */
 int  plat_key_event(int *vk, int *down);
-/* the key's state now (GetAsyncKeyState); the Vita maps its pad to keys */
+/* the key's state now (GetAsyncKeyState); every platform maps player 1's pad
+ * to keys too (d-pad = arrows, START = Enter, ...) */
 int  plat_key_down(int vk);
+#if !defined(RALLY_CONSOLE)
+/* Windows: player 1's controller sends keys (off when player 1 is on the
+ * keyboard alone and the controller is player 2's) */
+void plat_pad_keys(int on);
+#endif
 
 /* the game pad (joyGetPosEx): axes -32768..32767, buttons bit i = button i+1 */
 typedef struct PlatJoy {

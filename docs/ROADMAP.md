@@ -430,6 +430,29 @@ tools/seed_code_pointers.py.
       of ports 2..4; the DualShock 3 / 4 read with the "2" calls (both
       pads): L1 / R1 shift, R2 / L2 accelerate / brake (as cross / square).
 
+- [x] Windows, an XInput controller (a ROG Ally in its gamepad mode) gave
+      no input at all:
+      - a new RALLY.INI has no DeviceSelect, the game's default is the
+        keyboard alone (class 0, joyGetPosEx never called): pad_table
+        (was console_pad_table) runs on Windows too, selecting the pad only
+        when RALLY.INI has no choice, and writing the README's keys (the
+        game's own preset is Num 0 / Num 1 for accelerate / brake);
+      - START never became Enter (the game's start key; device 1 has no
+        joystick start): player 1's controller sends keys as on the
+        consoles (d-pad arrows, START Enter, X / Y Page Down / Up);
+      - joysticks are looked for once at start: always present now;
+      - XInput read once a pump (empty slots every second), player 1 = the
+        first controller pressed, RT / LT accelerate / brake, nothing read
+        in the background;
+      - the options menu's CONTROLLER (PAD + KEYBOARD / KEYBOARD ONLY) and
+        key changes are applied when it closes (0x4070E0 rebuilds the live
+        tables; before, only at the next start);
+      - an A pressed in the options menu reached the game as a confirm when
+        it closed (the joystick latch kept it while the game was paused):
+        the latch is cleared while the menu is open (every platform).
+      Checked with scripted controllers (RALLY_PAD): new install to a race,
+      a controller connected after start, keyboard alone, 1P vs 2P with two.
+
 ## Phase 4 — Xbox 360
 
 - [x] Build from the Daytona USA DX port's layer (xbox360/): the lifted C

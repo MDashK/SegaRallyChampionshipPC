@@ -57,6 +57,10 @@ static uint32_t s_joy_latch[2];
 void joy_latch_pump(void)
 {
     int i;
+    if (menu_is_open()) {          /* the port's options menu: its presses are not the game's (the game, paused, */
+        s_joy_latch[0] = s_joy_latch[1] = 0;   /* got the A that changed an option when the menu closed) */
+        return;
+    }
     for (i = 0; i < 2; i++) {
         PlatJoy j;
         plat_joy(i, &j);

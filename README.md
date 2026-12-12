@@ -33,7 +33,8 @@ your disc.
     - EXIT GAME;
     - Windows only: window size (1×–4×, full screen) and widescreen on/off.
   - AUDIO: music and effects volume (0–200 %), sound effects on/off.
-  - CONTROLS (Windows only): keyboard or controller, key bindings.
+  - CONTROLS (Windows only): controller (PAD + KEYBOARD or KEYBOARD ONLY),
+    key bindings.
 
 ## What you need
 
@@ -117,12 +118,12 @@ When it finishes, the output folder holds a `data\segarallychpc` folder.
 
 ## Controls
 
-| Action | PS Vita | PS TV (DualShock 3 / 4) | Xbox 360 | Windows (default keys) |
+| Action | PS Vita | PS TV (DualShock 3 / 4) | Xbox 360 / Xbox controller on Windows | Windows (default keys) |
 |--------|---------|-------------------------|----------|------------------------|
 | Steer | Left stick / D-pad | Left stick / D-pad | Left stick / D-pad | ← → |
 | Accelerate | Cross | Cross or R2 | A or RT | X |
 | Brake | Square | Square or L2 | X or LT | Z |
-| Shift up / down | R / L | R1 / L1 | RB / LB | ↑ / ↓ |
+| Shift up / down | R / L (or D-pad ↑ / ↓) | R1 / L1 (or D-pad ↑ / ↓) | RB / LB (or D-pad ↑ / ↓) | ↑ / ↓ |
 | Change view | Triangle | Triangle | Y | C |
 | Start | START | START | START | Enter |
 | Menus: confirm / back | Cross / Circle | Cross / Circle | A / B | Enter |
@@ -130,14 +131,19 @@ When it finishes, the output folder holds a `data\segarallychpc` folder.
 | Options menu (on the main menu) | Select | Select | BACK | Backspace |
 | Fullscreen | — | — | — | Alt+Enter |
 
-On Windows, every key can be changed in the options menu (CONTROLS page),
-where you can also pick an Xbox (XInput) controller.
+On Windows, an Xbox (XInput) controller works together with the keyboard,
+with the Xbox 360's buttons. That includes handhelds such as the ROG Ally in
+their gamepad mode, and a controller connected while the game is running.
+Every key can be changed in the options menu (CONTROLS page). There,
+CONTROLLER is **PAD + KEYBOARD** (the default) or **KEYBOARD ONLY**: player 1
+then uses the keyboard alone and the controller is player 2's.
 
-**1P vs 2P:** on the PS TV and the Xbox 360, player 2 uses the second
-controller.
+**1P vs 2P:** player 2 uses the second controller.
 - **PS TV:** player 1 keeps the first controller.
-- **Xbox 360:** player 1 is the first controller that presses a button.
-- **Windows:** the game's own controller settings in `RALLY.INI` apply.
+- **Xbox 360 and Windows:** player 1 is the first controller that presses a
+  button.
+- **Windows:** with CONTROLLER on KEYBOARD ONLY, player 1 uses the keyboard
+  and one controller is enough for player 2.
 
 ## Saves and settings
 
@@ -147,8 +153,9 @@ Vita, the folder of `default.xex` on the Xbox 360, and
 
 - **Records:** `SRALLY_0`.
 - **Ghost cars:** the `.GST` files.
-- **Game settings and controls:** `RALLY.INI`. The consoles write their
-  controller set-up into it at every start.
+- **Game settings and controls:** `RALLY.INI`. The port writes its
+  controller set-up into it at every start (on Windows it keeps the
+  CONTROLLER choice and your keys).
 - **Options menu settings:** `RALLY_PORT.INI`.
 - **Log:** `rally_log.txt`, useful when reporting a problem.
 
@@ -167,6 +174,13 @@ Vita, the folder of `default.xex` on the Xbox 360, and
   without the CD audio tracks. Convert again from the BIN/CUE or the disc.
 - **Player 2 does nothing in 1P vs 2P:** connect the second controller. On
   the PS TV it must be paired as controller 2.
+- **The controller does nothing on Windows:**
+  - the game's window must be in front;
+  - on the ROG Ally and similar handhelds, use the gamepad mode (the desktop
+    mode turns the buttons into keyboard keys);
+  - check that CONTROLLER (options menu, CONTROLS page) is PAD + KEYBOARD;
+  - the log (`rally_log.txt`) says which controllers were found
+    (`plat: controller N connected`).
 - **Windows log window:** run `SegaRallyChPC.exe --console` to see the log
   as it is written.
 

@@ -42,7 +42,9 @@ CPU level.
   - widescreen (Hor+ 3D, the sky extended, the HUD moved to the edges);
   - draw distance;
   - the options menu (`port.c`);
-  - console pad set-up and 1P vs 2P on two controllers;
+  - the controller set-up (written to RALLY.INI on every platform; on
+    Windows XInput controllers send keys as on the consoles) and 1P vs 2P on
+    two controllers;
   - "Press Start Button" pictures on consoles (`press_start.c`).
 
 See [RECON.md](RECON.md) for what is known about the binary and
@@ -154,6 +156,8 @@ Environment variables on Windows:
 |---|---|
 | `RALLY_DATA` | the game folder |
 | `RALLY_KEYS="t0-t1:vk;..."` | scripted key presses (seconds, Windows key codes) |
+| `RALLY_PAD="t0-t1:mask[@slot];..."` | scripted XInput controller presses (hex XInput buttons, 10000 = RT, 20000 = LT; the slot is connected from its first press) |
+| `RALLY_JOY2MIRROR=1` | joystick 2 is a copy of joystick 1 (1P vs 2P with one controller) |
 | `RALLY_SHOT=N`, `RALLY_SHOT_FROM=F` | screenshots (`shot_*.bmp`) |
 | `RALLY_MEMSNAP=s:n` | memory snapshots of the game's data |
 | `RALLY_GOTO_MODE=s:mode` | jump to a game mode |

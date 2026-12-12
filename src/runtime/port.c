@@ -56,6 +56,20 @@ static const struct { const char *name; int index; int def; } s_act[] = {
 
 static int game_key(int index) { return G16(KEYS_P1_KBD + 2u + 2u * (uint32_t)index); }
 
+/* The keys and the controller changed in the options menu: the game builds
+ * its live tables (0x84D510 device class, 0x84D520 keys and pad slots) from
+ * the INI copy at INI load (0x4070E0, from 0x407760; and on its Change
+ * Control dialog's OK, not reached in the port): rebuilt when the menu
+ * closes, so the change works at once. */
+static int s_controls_dirty;
+/* Windows: player 1's controller sends keys (plat_pad_keys) - not with
+ * KEYBOARD ONLY (the controller is player 2's). Changed only when the menu
+ * closes: the d-pad works the menu by keys or by the POV (pad_input) for the
+ * whole time it is open (a d-pad press on CONTROLLER toggled it twice). */
+#if !defined(RALLY_CONSOLE)
+static int s_padkeys_on = 1;
+#endif
+
 static void game_key_set(int index, int vk)
 {
     char k[16], v[16];
@@ -68,6 +82,7 @@ static void game_key_set(int index, int vk)
 static void act_set(int a, int vk)
 {
     int i = s_act[a].index, old = game_key(i);
+    s_controls_dirty = 1;
     if (G16(KEYS_P1_KBD) != 2) {               /* a preset: make it custom (as the dialog does) */
         G16(KEYS_P1_KBD) = 2;
         ini_put_string("InputDevice1P", "DeviceType0", "2", GAME_INI);
@@ -102,7 +117,7 @@ void port_key_name(int vk, char *out, int n)
 /* keys held when the menu closed: hidden from the game until let go (the
  * Enter that picked BACK must not also pick the main menu's item) */
 static uint8_t s_swallow[256];
-static uint32_t s_joy_swallow;
+static uint32_t s_joy_swallow[2];          /* per joystick: player 2's read must not clear player 1's */
 
 int port_key_blocked(int vk)
 {
@@ -111,33 +126,47 @@ int port_key_blocked(int vk)
     return s_swallow[vk];
 }
 
-uint32_t port_joy_buttons(int id, const PlatJoy *j)
+/* the buttons the game gets from joystick id (before the close-menu swallow) */
+static uint32_t joy_bits(int id, const PlatJoy *j)
 {
     uint32_t b = j->buttons;
-    if (menu_is_open()) return 0;
-#if defined(RALLY_CONSOLE)
     /* L / R shift gears, the same bits as up / down in the game's menus
      * (its joystick input: shift up = Up + R, shift down = Down + L): only
      * in a race (modes 3, 5, 7, as the game's own input test). Player 1's
      * d-pad sends arrow keys for the menus; player 2 has no keys (1P vs 2P:
      * the car list did not move), so its d-pad up / down (or the stick) are
-     * those buttons outside a race. */
+     * those buttons outside a race. On Windows player 1's too: the arrow
+     * keys move the menus only while SHIFT UP / DOWN are on them, and the
+     * one controller is joystick 1 also when it is player 2's (player 1 on
+     * the keyboard). The same bits from the keys and the pad are one press. */
     {
         uint32_t m = mode();
         if (m != 3 && m != 5 && m != 7) {
             b &= ~0x30u;
-            if (id == 1) {
+#if defined(RALLY_CONSOLE)
+            if (id == 1)
+#endif
+            {
                 int pov = j->pov;
                 if ((pov >= 0 && (pov <= 4500 || pov >= 31500)) || j->y < -16384) b |= 0x20u;   /* up: R */
                 else if ((pov >= 13500 && pov <= 22500) || j->y > 16384) b |= 0x10u;           /* down: L */
             }
         }
     }
-#else
+#if !defined(RALLY_CONSOLE)
     (void)id;
 #endif
-    s_joy_swallow &= b;
-    return b & ~s_joy_swallow;
+    return b;
+}
+
+uint32_t port_joy_buttons(int id, const PlatJoy *j)
+{
+    uint32_t b;
+    if (menu_is_open()) return 0;
+    b = joy_bits(id, j);
+    if (id < 0 || id > 1) return b;
+    s_joy_swallow[id] &= b;
+    return b & ~s_joy_swallow[id];
 }
 
 /* ---- settings ---------------------------------------------------------------- */
@@ -153,27 +182,43 @@ void port_save(void)
     snprintf(v, sizeof v, "%d", g_port.draw); ini_put_string("Port", "DrawDistance", v, INI);
 }
 
-#if defined(RALLY_CONSOLE)
-/* A console drives player 1 as pad 1, with its own buttons, written to
- * RALLY.INI before the game reads it (the PC's own pad set-up may be there:
- * the game reads its pad table and the keyboard table together, and the
- * keys the pad's buttons also send must not drive). The pad table
- * (key010..key017, values 0x8003 + n = button n + 1, see plat_vita.c,
- * plat_x360.cpp: A B X Y LB RB Back Start on the 360):
- * shift up (R), shift down (L), accelerate (cross), brake (square), view
- * (triangle), then the menus' confirm and back (Saturn A 0x400 / B 0x100:
- * cross, circle) and start (none: START sends Enter). */
-static void console_pad_table(void)
+/* The pad set-up of players 1 and 2, written to RALLY.INI before the game
+ * reads it (0x407760). Device 1 ("a joystick", DeviceSelect=1) reads the
+ * player's joystick (0x45B760: joystick 2 for player 2, or 1 when player 1
+ * is on the keyboard) and the player's keyboard keys too (0x47DC30), so the
+ * keys the pad's buttons also send must not drive. The pad table (key010..
+ * key016, 0x8003 + n = button n + 1, see plat_vita.c, plat_x360.cpp,
+ * plat_win.c: A B X Y LB RB Back Start on XInput): shift up (R), shift down
+ * (L), accelerate (cross / A), brake (square / X), view (triangle / Y), then
+ * the menus' confirm and back (Saturn A 0x400 / B 0x100: cross, circle / A,
+ * B). The game has no joystick START for device 1: START sends Enter.
+ * Consoles always select the pad. Windows selects it only in a RALLY.INI
+ * without a choice (a new one: the game's default is the keyboard alone, and
+ * an XInput controller was never read) and keeps the options menu's
+ * CONTROLLER choice; a new RALLY.INI also gets the keys the README gives
+ * (the game's own preset has accelerate / brake on Num 0 / Num 1). */
+static void pad_table(void)
 {
     static const uint16_t keys[10] = { 0x8008, 0x8007, 0x8003, 0x8005, 0x8006, 0x8003, 0x8004, 0, 0, 0 };
     static const char *const sect[2] = { "InputDevice1P", "InputDevice2P" };
     char k[16], v[16];
     int i, p;
-    /* player 2 (1P vs 2P) the same, on pad 2: device 1 is "a joystick", the
-     * one read is the player's (0x45B770: joystick 2 for player 2, or 1
-     * when player 1 is on the keyboard) */
     for (p = 0; p < 2; p++) {
+#if defined(RALLY_CONSOLE)
         ini_put_string(sect[p], "DeviceSelect", "1", GAME_INI);
+#else
+        if (!ini_get_string(sect[p], "DeviceSelect", "", v, sizeof v, GAME_INI) || !v[0])
+            ini_put_string(sect[p], "DeviceSelect", "1", GAME_INI);
+        if (p == 0 && (!ini_get_string(sect[0], "DeviceType0", "", v, sizeof v, GAME_INI) || !v[0])) {
+            static const uint16_t kbd[10] = { 0x26, 0x28, 0x25, 0x27, 0x58, 0x5A, 0x43, 0x58, 0x5A, 0 };
+            ini_put_string(sect[0], "DeviceType0", "2", GAME_INI);
+            for (i = 0; i < 10; i++) {
+                snprintf(k, sizeof k, "key%03d", i);
+                snprintf(v, sizeof v, "%x", kbd[i]);
+                ini_put_string(sect[0], k, v, GAME_INI);
+            }
+        }
+#endif
         ini_put_string(sect[p], "DeviceType1", "2", GAME_INI);
         for (i = 0; i < 10; i++) {
             snprintf(k, sizeof k, "key%03d", 10 + i);
@@ -181,8 +226,11 @@ static void console_pad_table(void)
             ini_put_string(sect[p], k, v, GAME_INI);
         }
     }
-}
+#if !defined(RALLY_CONSOLE)
+    s_padkeys_on = ini_get_int(sect[0], "DeviceSelect", 1, GAME_INI) != 0;   /* until the game has read it */
+    plat_pad_keys(s_padkeys_on);
 #endif
+}
 
 void port_init(void)
 {
@@ -199,8 +247,8 @@ void port_init(void)
     if (s_menu_vk <= 0 || s_menu_vk > 254) s_menu_vk = 0x08;
 #if defined(RALLY_CONSOLE)
     g_port.wide = 1;                       /* a 16:9 screen */
-    console_pad_table();
 #endif
+    pad_table();
     {   /* the course's sky drawn by Direct3D (a wrapping strip, carried on
          * past the 4:3 edges in widescreen). With no RALLY.INI (the converter
          * leaves none) the game's default is a 2D picture behind the 3D,
@@ -220,6 +268,11 @@ static void apply_game_settings(void)
     static int done;
     if (done) return;
     done = 1;
+#if !defined(RALLY_CONSOLE)
+    /* the controller the game took (it resets a DeviceSelect it cannot use to 0, 0x407760) */
+    s_padkeys_on = G16(DEVICE_P1) != 0;
+    plat_pad_keys(s_padkeys_on);
+#endif
     if (g_port.kmh >= 0) G32(GAME_KMH) = (uint32_t)g_port.kmh;
 }
 
@@ -390,6 +443,18 @@ static const struct { const char *title; const item_t *it; int n; } s_page[] = {
 static int s_open, s_want_open, s_sel, s_pg;
 static int s_capture = -1;            /* CONTROLS: the item waiting for a key */
 static uint64_t s_want_since, s_capture_at;
+
+/* CONTROLS waits for a key for item index (-1: no more). On Windows the
+ * controller sends no keys meanwhile: its X would be bound as PAGE DOWN
+ * (B / Back cancel, pad_input). */
+static void capture_set(int index)
+{
+    s_capture = index;
+    if (index >= 0) s_capture_at = plat_time_us();
+#if !defined(RALLY_CONSOLE)
+    plat_pad_keys(index < 0 && s_padkeys_on);
+#endif
+}
 static uint32_t s_pending_cmd;
 
 int menu_is_open(void) { return s_open || s_want_open; }
@@ -409,7 +474,7 @@ static const char *item_value(const item_t *it, char *buf, int n)
     case K_SFX: snprintf(buf, (size_t)n, "%d%%", g_sfx_volume); return buf;
     case K_DEVICE: {
         int d = G16(DEVICE_P1);
-        return d == 0 ? "KEYBOARD" : d == 1 ? "GAMEPAD" : "OTHER";
+        return d == 0 ? "KEYBOARD ONLY" : d == 1 ? "PAD + KEYBOARD" : "OTHER";
     }
     case K_KEY: case K_MENUKEY:
         if (s_capture >= 0 && &s_page[s_pg].it[s_capture] == it) return "PRESS A KEY";
@@ -425,11 +490,22 @@ static void close_menu(void)
     PlatJoy j;
     s_open = 0;
     s_want_open = 0;
-    s_capture = -1;
+    capture_set(-1);
     port_save();
     for (vk = 1; vk < 255; vk++) if (plat_key_down(vk)) s_swallow[vk] = 1;
-    plat_joy(0, &j);
-    s_joy_swallow = j.present ? j.buttons : 0;
+    for (vk = 0; vk < 2; vk++) {   /* what the game would get, the d-pad's up / down too */
+        plat_joy(vk, &j);
+        s_joy_swallow[vk] = j.present ? joy_bits(vk, &j) : 0;
+    }
+    if (s_controls_dirty) {
+        s_controls_dirty = 0;
+        guest_call(IMGC(0x004070E0u), 0, NULL);
+        rt_log("port: controls rebuilt (player 1 device %u)\n", (unsigned)G16(DEVICE_P1));
+#if !defined(RALLY_CONSOLE)
+        s_padkeys_on = G16(DEVICE_P1) != 0;   /* KEYBOARD ONLY: the controller is player 2's (0x45B760) */
+        plat_pad_keys(s_padkeys_on);
+#endif
+    }
     if (s_pending_cmd && win_main()) win_post(win_main(), WM_COMMAND, s_pending_cmd, 0);
     s_pending_cmd = 0;
 }
@@ -469,6 +545,7 @@ static void change(const item_t *it, int dir)
         int d = G16(DEVICE_P1) == 0 ? 1 : 0;
         G16(DEVICE_P1) = (uint16_t)d;
         ini_put_string("InputDevice1P", "DeviceSelect", d ? "1" : "0", GAME_INI);
+        s_controls_dirty = 1;   /* applied when the menu closes */
         break;
     }
     }
@@ -482,7 +559,7 @@ static void activate(const item_t *it, int index)
         close_menu();
         if (win_main()) win_post(win_main(), WM_CLOSE, 0, 0);
         break;
-    case K_KEY: case K_MENUKEY: s_capture = index; s_capture_at = plat_time_us(); break;
+    case K_KEY: case K_MENUKEY: capture_set(index); break;
     case K_KEYRESET: {
         int a;
         for (a = 0; a < NACT; a++) act_set(a, s_act[a].def);
@@ -502,7 +579,7 @@ static void open_menu(void)
     s_want_since = plat_time_us();
     s_pg = 0;
     s_sel = 0;
-    s_capture = -1;
+    capture_set(-1);
 }
 
 /* a key event while the menu is up (or the key that opens it): 1 = used */
@@ -517,7 +594,7 @@ int menu_key(int vk, int down)
             if (it->kind == K_MENUKEY) s_menu_vk = vk;
             else act_set(it->arg, vk);
         }
-        s_capture = -1;
+        capture_set(-1);
         return 1;
     }
     if (!s_open && !s_want_open) {
@@ -565,7 +642,10 @@ static void pad_input(void)
     if (pov != prev_pov && pov >= 0) dir = pov;
     prev = b;
     prev_pov = pov;
-    if (s_capture >= 0) return;
+    if (s_capture >= 0) {                                  /* B / Back: no new key */
+        if (pr & 0x42) capture_set(-1);
+        return;
+    }
     if (!s_open && !s_want_open) {
         if ((pr & 0x40) && in_main_menu()) open_menu();
         return;
@@ -576,8 +656,12 @@ static void pad_input(void)
     if (pr & 0x01) menu_key(0x0D, 1);                      /* A */
     if (pr & 0x10) menu_key(0x21, 1);                      /* LB */
     if (pr & 0x20) menu_key(0x22, 1);                      /* RB */
+    /* the d-pad sends arrow keys (on Windows not with KEYBOARD ONLY: the
+     * controller is player 2's then, and still works this menu) */
 #if defined(RALLY_CONSOLE)
-    dir = -1;                                              /* the d-pad sends arrow keys */
+    dir = -1;
+#else
+    if (s_padkeys_on) dir = -1;
 #endif
     if (dir == 0) menu_key(0x26, 1);
     else if (dir == 18000) menu_key(0x28, 1);
@@ -1021,7 +1105,7 @@ void menu_tick(void)
         s_want_open = 0;
         s_open = 1;
     }
-    if (s_capture >= 0 && now - s_capture_at > 6000000) s_capture = -1;   /* nothing pressed */
+    if (s_capture >= 0 && now - s_capture_at > 6000000) capture_set(-1);   /* nothing pressed */
     if (!s_open || now - last < 16000) return;
     last = now;
     rnd_begin_frame();

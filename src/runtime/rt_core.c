@@ -177,6 +177,7 @@ void rt_fatal(const char *fmt, ...)
            g_cur_func, g_eax, g_ecx, g_edx, g_ebx, g_esp, g_ebp, g_esi, g_edi);
     dump_icalls();
     rt_log_flush();
+    plat_message("Sega Rally Championship", "The game stopped with an error. The details are in rally_log.txt, in the game folder.");
     exit(1);
 }
 

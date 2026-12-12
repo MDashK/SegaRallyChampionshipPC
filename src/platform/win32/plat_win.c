@@ -179,10 +179,168 @@ static int script_key_down(int vk)
     return 0;
 }
 
-int plat_has_focus(void) { return (s_wnd && GetForegroundWindow() == s_wnd) || s_nskeys > 0; }
+/* ---- XInput controllers ------------------------------------------------------------------ */
+/* Read once a pump (plat_pump) into s_xpad; an empty slot is looked at again
+ * only every second (XInputGetState on an empty slot is slow). Player 1 is
+ * the first controller pressed, in any slot (as on the Xbox 360): joystick 1
+ * is player 1's controller, joystick 2 the next one connected. Player 1's
+ * controller also sends keys: the attract demo and the title take only Enter
+ * (the game's start key), and the d-pad works the menus as the arrow keys
+ * do. Nothing is read while the window is in the background. */
+typedef struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } XPad;
+typedef struct { DWORD packet; XPad pad; } XState;
+typedef DWORD (WINAPI *XGetStateFn)(DWORD, XState *);
+static XGetStateFn s_xget;
+static int s_xinit, s_xreal[4], s_xon[4], s_p1 = -1, s_focus, s_pad_keys = 1, s_mirror;
+static XPad s_xpad[4];
+static uint64_t s_xprobe[4], s_p1_gone;
+static unsigned s_padkey_prev;
+static int s_enter_latched;   /* Alt+Enter took this Enter: not the game's until it is let go */
+
+static const struct { unsigned button; int vk; } s_padkeys[] = {
+    { 0x0001, VK_UP }, { 0x0002, VK_DOWN }, { 0x0004, VK_LEFT }, { 0x0008, VK_RIGHT },
+    { 0x0010, VK_RETURN },                          /* START */
+    { 0x4000, VK_NEXT }, { 0x8000, VK_PRIOR },      /* X / Y: Page Down / Up (the records) */
+};
+#define NPADKEYS (int)(sizeof s_padkeys / sizeof s_padkeys[0])
+
+/* RALLY_PAD="t0-t1:mask[@slot];...": scripted controller presses for tests
+ * (seconds since start; mask: XInput buttons in hex, 10000 = RT, 20000 = LT;
+ * slot 0..3, default 0). A slot named there is connected from its first
+ * press on. RALLY_JOY2MIRROR=1: joystick 2 is a copy of joystick 1 (1P vs 2P
+ * with one controller, as the Xbox 360's JOY2MIRROR file). */
+#define MAX_SCRIPT_PAD 64
+static struct { double t0, t1; unsigned mask; int slot; } s_spad[MAX_SCRIPT_PAD];
+static int s_nspad = -1;
+
+static void script_pad_load(void)
+{
+    const char *k = getenv("RALLY_PAD");
+    s_nspad = 0;
+    while (k && *k && s_nspad < MAX_SCRIPT_PAD) {
+        double a, b;
+        unsigned m;
+        int slot = 0;
+        if (sscanf(k, "%lf-%lf:%x@%d", &a, &b, &m, &slot) >= 3 && slot >= 0 && slot < 4) {
+            s_spad[s_nspad].t0 = a; s_spad[s_nspad].t1 = b; s_spad[s_nspad].mask = m; s_spad[s_nspad].slot = slot;
+            s_nspad++;
+        }
+        while (*k && *k != ';') k++;
+        if (*k) k++;
+    }
+    if (s_nspad) rt_log("plat: %d scripted controller presses\n", s_nspad);
+}
+
+int plat_has_focus(void) { return (s_wnd && GetForegroundWindow() == s_wnd) || s_nskeys > 0 || s_nspad > 0; }
+
+static void xinput_poll(void)
+{
+    uint64_t now = plat_time_us();
+    double t = (double)now / 1e6;
+    int i, k;
+    if (!s_xinit) {
+        static const char *const dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll" };
+        s_xinit = 1;
+        for (i = 0; i < 3 && !s_xget; i++) {
+            HMODULE m = LoadLibraryA(dlls[i]);
+            if (m) s_xget = (XGetStateFn)GetProcAddress(m, "XInputGetState");
+        }
+        if (!s_xget) rt_log("plat: no XInput: controllers not read\n");
+        s_mirror = getenv("RALLY_JOY2MIRROR") != NULL;
+        if (s_nspad < 0) script_pad_load();
+    }
+    for (i = 0; i < 4; i++) {
+        int was = s_xon[i];
+        if (s_xget && (s_xreal[i] || now >= s_xprobe[i])) {
+            XState st;
+            if (s_xget((DWORD)i, &st) == ERROR_SUCCESS) {
+                s_xreal[i] = 1;
+                s_xpad[i] = st.pad;
+            } else {
+                s_xreal[i] = 0;
+                s_xprobe[i] = now + 1000000u + 250000u * (unsigned)i;
+            }
+        }
+        if (!s_xreal[i]) memset(&s_xpad[i], 0, sizeof s_xpad[i]);
+        s_xon[i] = s_xreal[i];
+        for (k = 0; k < s_nspad; k++) {          /* scripted presses (tests): on top of the slot */
+            if (s_spad[k].slot != i || t < s_spad[k].t0) continue;
+            s_xon[i] = 1;
+            if (t < s_spad[k].t1) {
+                s_xpad[i].buttons |= (WORD)(s_spad[k].mask & 0xFFFF);
+                if (s_spad[k].mask & 0x10000) s_xpad[i].rt = 255;
+                if (s_spad[k].mask & 0x20000) s_xpad[i].lt = 255;
+            }
+        }
+        if (s_xon[i] != was) rt_log("plat: controller %d %s\n", i + 1, s_xon[i] ? "connected" : "disconnected");
+    }
+    /* Player 1's controller gone: kept 5 s (a wireless drop-out, the ROG
+     * Ally switching modes; XInput gives it its slot back), its joystick
+     * centred meanwhile, so player 2's controller does not take over player
+     * 1 in 1P vs 2P. Then the next controller pressed is player 1. */
+    if (s_p1 >= 0 && !s_xon[s_p1]) {
+        if (!s_p1_gone) s_p1_gone = now | 1;
+        else if (now - s_p1_gone > 5000000u) {
+            rt_log("plat: controller %d (player 1) gone\n", s_p1 + 1);
+            s_p1 = -1;
+            s_p1_gone = 0;
+        }
+    } else s_p1_gone = 0;
+    if (s_p1 < 0 && s_focus)
+        for (i = 0; i < 4; i++)
+            if (s_xon[i] && (s_xpad[i].buttons || s_xpad[i].lt > 40 || s_xpad[i].rt > 40)) {
+                s_p1 = i;
+                rt_log("plat: controller %d is player 1\n", i + 1);
+                break;
+            }
+}
+
+/* the XInput slot read as joystick index (0 / 1), -1 for none */
+static int joy_slot(int index)
+{
+    int i, s0 = s_p1;
+    if (s0 < 0)
+        for (i = 0; i < 4 && s0 < 0; i++) if (s_xon[i]) s0 = i;
+    if (index == 0 || s_mirror) return s0;
+    for (i = 0; i < 4; i++) if (s_xon[i] && i != s0) return i;
+    return -1;
+}
+
+/* the buttons of player 1's controller that send keys (any controller's until
+ * player 1 is known); none in the background or when port.c turned them off */
+static unsigned pad_key_buttons(void)
+{
+    unsigned b = 0;
+    int i;
+    if (!s_pad_keys || !s_focus) return 0;
+    if (s_p1 >= 0) return s_xpad[s_p1].buttons;
+    for (i = 0; i < 4; i++) if (s_xon[i]) b |= s_xpad[i].buttons;
+    return b;
+}
+
+/* port.c: player 1 on KEYBOARD ONLY (the controller is then player 2's), or
+ * a key being chosen in CONTROLS: no keys from it. Buttons held when the keys
+ * come back send no key down. */
+void plat_pad_keys(int on)
+{
+    int was = s_pad_keys;
+    s_pad_keys = on;
+    if (on && !was) s_padkey_prev = pad_key_buttons();
+}
+
 int plat_key_down(int vk)
 {
-    return script_key_down(vk) || (s_wnd && GetForegroundWindow() == s_wnd && (GetAsyncKeyState(vk) & 0x8000) != 0);
+    unsigned b = pad_key_buttons();
+    int i;
+    if (script_key_down(vk)) return 1;
+    for (i = 0; i < NPADKEYS; i++)
+        if (s_padkeys[i].vk == vk && (b & s_padkeys[i].button)) return 1;
+    if (!s_wnd || GetForegroundWindow() != s_wnd) return 0;
+    if (vk == VK_RETURN) {      /* Alt+Enter: full screen, not Start (Alt may be let go first) */
+        if (s_enter_latched && !(GetAsyncKeyState(VK_RETURN) & 0x8000)) s_enter_latched = 0;
+        if (s_enter_latched || (GetAsyncKeyState(VK_MENU) & 0x8000)) return 0;
+    }
+    return (GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
 /* ---- window -------------------------------------------------------------------------- */
@@ -236,15 +394,25 @@ static LRESULT CALLBACK wndproc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_SYSKEYDOWN:
         if (wp == VK_RETURN) {   /* Alt+Enter: full screen <-> the last window size */
             if (!(lp & (1 << 30))) plat_window_set(s_win_mode == 4 ? s_win_last : 4, s_win_wide);
+            s_enter_latched = 1;
             return 0;
         }
         if (wp == VK_F4) { s_quit = 1; return 0; }
         key_push((int)wp, 1);
         return 0;   /* Alt alone would open the system menu and stall the game */
-    case WM_SYSKEYUP: key_push((int)wp, 0); return 0;
+    case WM_SYSKEYUP:
+        if (wp == VK_RETURN && s_enter_latched) { s_enter_latched = 0; return 0; }
+        key_push((int)wp, 0);
+        return 0;
     case WM_SYSCHAR: return 0;
-    case WM_KEYDOWN: key_push((int)wp, 1); return 0;
-    case WM_KEYUP: key_push((int)wp, 0); return 0;
+    case WM_KEYDOWN:
+        if (wp == VK_RETURN && s_enter_latched) return 0;   /* the Alt+Enter's, Alt let go first */
+        key_push((int)wp, 1);
+        return 0;
+    case WM_KEYUP:
+        if (wp == VK_RETURN && s_enter_latched) { s_enter_latched = 0; return 0; }
+        key_push((int)wp, 0);
+        return 0;
     case WM_SYSCOMMAND: if ((wp & 0xFFF0) == SC_KEYMENU) return 0; break;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT && s_win_mode == 4) { SetCursor(NULL); return TRUE; }
@@ -362,60 +530,83 @@ void plat_swap(void) { debug_shot(); SwapBuffers(s_dc); }
 int plat_pump(void)
 {
     MSG m;
+    unsigned b, ch;
+    int i;
     while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) {
         TranslateMessage(&m);
         DispatchMessageA(&m);
     }
     script_keys();
+    if (s_nspad < 0) script_pad_load();
+    s_focus = plat_has_focus();
+    xinput_poll();
+    /* player 1's controller as keys: d-pad = arrows, START = Enter, X / Y =
+     * Page Down / Up (a key up is sent when focus goes, as b falls to 0) */
+    b = pad_key_buttons();
+    ch = b ^ s_padkey_prev;
+    for (i = 0; i < NPADKEYS; i++)
+        if (ch & s_padkeys[i].button) key_push(s_padkeys[i].vk, (b & s_padkeys[i].button) != 0);
+    s_padkey_prev = b;
     return !s_quit;
 }
 
-/* ---- XInput pads ------------------------------------------------------------------------ */
-typedef struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } XPad;
-typedef struct { DWORD packet; XPad pad; } XState;
-typedef DWORD (WINAPI *XGetStateFn)(DWORD, XState *);
-static XGetStateFn s_xget;
-static int s_xinit;
+/* -32768..32767 -> -128..127 with a dead zone */
+static int stick(SHORT v)
+{
+    int x = v / 256;
+    x = x > 24 ? (x - 24) * 127 / 103 : x < -24 ? (x + 24) * 128 / 104 : 0;
+    return x > 127 ? 127 : x;
+}
 
+/* As the Xbox 360's (plat_x360.cpp): buttons 1..10 = A B X Y LB RB Back Start
+ * LS RS (the pad table, port.c pad_table: A accelerate, X brake, RB / LB
+ * shift up / down, Y view), RT / LT also press A / X (accelerate / brake),
+ * the d-pad left / right steer as the stick does, the d-pad as the POV hat.
+ * Joysticks 1 and 2 are always present (centred when there is no
+ * controller): the game looks for its joysticks once, at start (0x45B370),
+ * and a controller connected later (the ROG Ally switched to its gamepad
+ * mode) would never be read. */
 void plat_joy(int index, PlatJoy *j)
 {
-    XState st;
+    static const WORD map[10] = { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080 };
+    static int logged[2];
+    static uint32_t last[2];
+    const XPad *p;
+    int slot, i, lx, ly;
     memset(j, 0, sizeof *j);
     j->pov = -1;
-    if (!s_xinit) {
-        static const char *const dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll" };
-        int i;
-        s_xinit = 1;
-        for (i = 0; i < 3 && !s_xget; i++) {
-            HMODULE m = LoadLibraryA(dlls[i]);
-            if (m) s_xget = (XGetStateFn)GetProcAddress(m, "XInputGetState");
+    if (index < 0 || index > 1) return;
+    j->present = 1;
+    if (!s_xinit) xinput_poll();
+    slot = joy_slot(index);
+    if (slot >= 0 && s_focus) {
+        p = &s_xpad[slot];
+        for (i = 0; i < 10; i++) if (p->buttons & map[i]) j->buttons |= 1u << i;
+        if (p->rt > 40) j->buttons |= 1u << 0;
+        if (p->lt > 40) j->buttons |= 1u << 2;
+        lx = stick(p->lx);
+        ly = -stick(p->ly);
+        if (ly > 127) ly = 127;
+        if (p->buttons & 0x0004) lx = -128;
+        if (p->buttons & 0x0008) lx = 127;
+        j->x = lx * 256;
+        j->y = ly * 256;
+        j->z = j->y;
+        j->r = stick(p->rx) * 256;
+        j->u = (-stick(p->ry) > 127 ? 127 : -stick(p->ry)) * 256;
+        {
+            int up = p->buttons & 1, dn = p->buttons & 2, lf = p->buttons & 4, rt = p->buttons & 8;
+            if (up) j->pov = rt ? 4500 : lf ? 31500 : 0;
+            else if (dn) j->pov = rt ? 13500 : lf ? 22500 : 18000;
+            else if (rt) j->pov = 9000;
+            else if (lf) j->pov = 27000;
         }
     }
-    if (!s_xget || index > 3 || s_xget((DWORD)index, &st) != 0) return;
-    j->present = 1;
-    /* the game reads X (steering) and Y (up = accelerate, down = brake):
-     * the triggers drive Y when pressed, else the left stick does */
-    j->x = st.pad.lx;
-    if (st.pad.lt > 8 || st.pad.rt > 8) j->y = ((int)st.pad.lt - (int)st.pad.rt) * 128;
-    else j->y = -st.pad.ly - 1;
-    j->z = ((int)st.pad.lt - (int)st.pad.rt) * 128;
-    j->r = st.pad.rx;
-    j->u = -st.pad.ry - 1;
-    j->v = 0;
-    {
-        static const WORD map[10] = { 0x1000, 0x2000, 0x4000, 0x8000, 0x0100, 0x0200, 0x0020, 0x0010, 0x0040, 0x0080 };
-        int i;
-        for (i = 0; i < 10; i++) if (st.pad.buttons & map[i]) j->buttons |= 1u << i;
-        if (st.pad.lt > 64) j->buttons |= 1u << 10;
-        if (st.pad.rt > 64) j->buttons |= 1u << 11;
+    if (j->buttons != last[index] && logged[index] < 30) {   /* which controller is which (reports) */
+        logged[index]++;
+        rt_log("plat: joystick %d (controller %d) buttons %x\n", index + 1, slot + 1, (unsigned)j->buttons);
     }
-    {
-        int up = st.pad.buttons & 1, dn = st.pad.buttons & 2, lf = st.pad.buttons & 4, rt = st.pad.buttons & 8;
-        if (up) j->pov = rt ? 4500 : lf ? 31500 : 0;
-        else if (dn) j->pov = rt ? 13500 : lf ? 22500 : 18000;
-        else if (rt) j->pov = 9000;
-        else if (lf) j->pov = 27000;
-    }
+    last[index] = j->buttons;
 }
 
 /* ---- audio: waveOut with a feeder thread -------------------------------------------------- */
@@ -517,6 +708,9 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep)
             rt_log("  #%d 0x%08llx\n", i, sf.AddrPC.Offset);
         }
     }
+    if (!GetConsoleWindow())   /* a window program: the window would just vanish */
+        MessageBoxA(NULL, "The game stopped with an error.\n\nThe details are in rally_log.txt, in the game folder.",
+                    "Sega Rally Championship", MB_OK | MB_ICONERROR);
     ExitProcess(3);
     return EXCEPTION_EXECUTE_HANDLER;
 }
